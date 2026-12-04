@@ -23,12 +23,12 @@ use serde::Deserialize;
 use serde::Serialize;
 use tokio::task::JoinHandle;
 
-use crate::data_type::*;
 use crate::ValidCommand;
+use crate::data_type::*;
 
+use crate::Result;
 use crate::torizon::TorizonClient;
 use crate::torizon::UptaneMetadataProvider;
-use crate::Result;
 use serde_json::json;
 
 // The goal of persisting command results to disk is to cover the
@@ -213,7 +213,7 @@ impl CommandStore {
             if self.locks.contains_key(&run_data.cmd_id) {
                 debug!(
                     "there is an existent lock for {}, not reporting this cmd",
-                    &run_data.cmd_id
+                    run_data.cmd_id
                 );
                 continue;
             }
@@ -357,8 +357,8 @@ impl<V: UptaneMetadataProvider + 'static> CommandPolling<V> {
             let cmd_valid = crate::valid_command_metadata(&self.metadata_provider, &cmd).await?;
             #[allow(clippy::if_not_else)]
             if cmd_valid != ValidCommand::Valid {
-                debug!("command from server is invalid: {:#?}", &cmd);
-                error!("invalid command received from server: {:#?}", &cmd_valid);
+                debug!("command from server is invalid: {:#?}", cmd);
+                error!("invalid command received from server: {:#?}", cmd_valid);
 
                 let error = json!({
                     "message": "invalid command received from server",
@@ -430,14 +430,14 @@ impl<V: UptaneMetadataProvider + 'static> CommandPolling<V> {
                     warn!("could not send pending command result: {err:?}");
                     cmd_store.result_pending(&cmd_id, res, err).await?;
                 } else {
-                    debug!("finished pending cmd {}", &cmd_id);
+                    debug!("finished pending cmd {}", cmd_id);
                     cmd_store.result_sent(&cmd_id).await?;
                 }
             }
         }
 
         if let Some(cmd) = self.poll_for_new_commands().await? {
-            info!("running command {:?}", &cmd);
+            info!("running command {:?}", cmd);
 
             {
                 let mut cmd_store = self.cmd_store.lock().await;
@@ -445,7 +445,7 @@ impl<V: UptaneMetadataProvider + 'static> CommandPolling<V> {
                 if cmd_store.is_pending(&cmd.id).await? {
                     warn!(
                         "command {:?} returned from server still pending, not executing again",
-                        &cmd.id
+                        cmd.id
                     );
                     return Ok(());
                 }
@@ -506,12 +506,12 @@ mod polling_tests {
     use crate::data_type::CommandsResponse;
     use serde_json::json;
     use std::collections::HashMap;
-    use tempfile::{tempdir, TempDir};
+    use tempfile::{TempDir, tempdir};
     use tough::schema::RemoteSessions;
     use url::Url;
     use wiremock::{
-        matchers::{body_json_schema, method, path},
         Mock, MockServer, ResponseTemplate,
+        matchers::{body_json_schema, method, path},
     };
 
     struct TestContext {
@@ -578,7 +578,7 @@ mod polling_tests {
                     },
                     "version": "v1alpha"
                 })),
-                expires: chrono::Utc::now() + std::time::Duration::from_secs(3600),
+                expires: jiff::Timestamp::now() + std::time::Duration::from_secs(3600),
                 #[allow(clippy::unwrap_used)]
                 version: std::num::NonZeroU64::new(1).unwrap(),
                 _extra: HashMap::new(),

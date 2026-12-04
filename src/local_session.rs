@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use async_trait::async_trait;
-use eyre::eyre;
 use eyre::Context;
+use eyre::eyre;
 use futures::{
-    future::{self, BoxFuture},
     FutureExt,
+    future::{self, BoxFuture},
 };
 use log::{info, warn};
 use russh::Channel;
@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, path::PathBuf};
 use tokio::net::TcpStream;
 
-use crate::{authorized_keys, data_type::LocalSession, embedded_server, spawned_sshd, Result};
+use crate::{Result, authorized_keys, data_type::LocalSession, embedded_server, spawned_sshd};
 
 #[allow(clippy::module_name_repetitions)]
 pub type LocalSessionJoin<'a> = BoxFuture<'a, Result<()>>;

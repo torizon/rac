@@ -1,11 +1,11 @@
 #![allow(clippy::module_name_repetitions)]
 
-use crate::command::CommandPolling;
 use crate::Event;
+use crate::command::CommandPolling;
 use crate::{data_type::RacConfig, dbus};
-use futures::stream::StreamExt;
 use futures::FutureExt;
-use futures::{future, Stream};
+use futures::stream::StreamExt;
+use futures::{Stream, future};
 use log::*;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::broadcast::{Receiver, Sender};
