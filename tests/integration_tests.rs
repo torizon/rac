@@ -3,6 +3,7 @@
 
 mod common;
 
+use russh::keys::ssh_key;
 use std::{
     collections::HashMap,
     net::SocketAddr,
@@ -12,7 +13,6 @@ use std::{
     time::Duration,
 };
 
-use async_trait::async_trait;
 use chrono::Utc;
 use color_eyre::eyre;
 use http::StatusCode;
@@ -24,20 +24,19 @@ use serde_json::json;
 use tokio::io::AsyncReadExt;
 
 use axum::{
+    Json, Router,
     extract::State,
     response::{IntoResponse, Response},
     routing::get,
-    Json, Router,
 };
 use rac::{
+    Event,
     data_type::{DeviceSession, LocalSession, RacConfig, SshSession},
     device_keys,
     local_session::{EmbeddedSession, SpawnedSshdSession, TargetHostSession},
     torizon::{self, TorizonClient},
-    Event,
 };
 use russh::server::{Auth, Server, Session};
-use ssh_key::rand_core::OsRng;
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpListener, ToSocketAddrs},
@@ -64,8 +63,8 @@ impl DirectorState {
         authorized_keys: Vec<ssh_key::PublicKey>,
         ra_server_pubkeys: Vec<ssh_key::PublicKey>,
     ) -> Result<DirectorState> {
-        let rng = ring::rand::SystemRandom::new();
-        let pkcs8_bytes = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng)?;
+        let rng = aws_lc_rs::rand::SystemRandom::new();
+        let pkcs8_bytes = aws_lc_rs::signature::Ed25519KeyPair::generate_pkcs8(&rng)?;
         let key_pair = tough::sign::parse_keypair(pkcs8_bytes.as_ref())?;
 
         let mut keys = HashMap::new();
@@ -85,7 +84,7 @@ impl DirectorState {
             spec_version: String::new(),
             consistent_snapshot: false,
             version: NonZeroU64::new(1).unwrap(),
-            expires: Utc::now() + chrono::Duration::days(365),
+            expires: jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * 365),
             keys,
             roles: tough::schema::Roles::new(&roles),
             _extra: HashMap::new(),
@@ -110,7 +109,7 @@ impl DirectorState {
         let remote_sessions = RemoteSessions {
             remote_sessions: ssh_remote_session,
             remote_commands: None,
-            expires: Utc::now() + chrono::Duration::days(360),
+            expires: jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * 360),
             version: NonZeroU64::new(1).unwrap(),
             _extra: HashMap::new(),
         };
@@ -124,7 +123,7 @@ impl DirectorState {
     }
 
     async fn sign<T: tough::schema::Role>(key: &dyn Sign, payload: T) -> Result<Signed<T>> {
-        let rng = ring::rand::SystemRandom::new();
+        let rng = aws_lc_rs::rand::SystemRandom::new();
 
         let mut data = Vec::new();
         let mut ser = serde_json::Serializer::with_formatter(
@@ -206,11 +205,10 @@ impl russh::server::Server for DeviceSshServer {
 async fn start_device_ssh() -> (SocketAddr, ssh_key::PublicKey) {
     let (send, recv) = tokio::sync::oneshot::channel::<u16>();
 
-    let secret_key = ssh_key::PrivateKey::random(OsRng, ssh_key::Algorithm::Ed25519).unwrap();
-    let keypair = russh_keys::decode_openssh(&secret_key.to_bytes().unwrap(), None).unwrap();
-
+    let secret_key =
+        ssh_key::PrivateKey::random(&mut rand::rng(), ssh_key::Algorithm::Ed25519).unwrap();
     let mut config = russh::server::Config::default();
-    config.keys.push(keypair);
+    config.keys.push(secret_key.clone());
 
     let config = Arc::new(config);
 
@@ -245,7 +243,6 @@ async fn start_device_ssh() -> (SocketAddr, ssh_key::PublicKey) {
 
 struct DeviceConnection {}
 
-#[async_trait]
 impl russh::server::Handler for DeviceConnection {
     type Error = eyre::Error;
 
@@ -294,7 +291,7 @@ impl russh::server::Handler for DeviceConnection {
     async fn auth_publickey(
         &mut self,
         _user: &str,
-        _public_key: &russh_keys::key::PublicKey,
+        _key: russh::server::VerifiedPublicKey<'_>,
     ) -> Result<Auth> {
         Ok(russh::server::Auth::Accept)
     }
@@ -314,7 +311,8 @@ async fn start_ras(
     let addr = listener.local_addr().unwrap();
 
     let user_public_key = user_public_key.unwrap_or_else(|| {
-        let private = ssh_key::PrivateKey::random(OsRng, ssh_key::Algorithm::Ed25519).unwrap();
+        let private =
+            ssh_key::PrivateKey::random(&mut rand::rng(), ssh_key::Algorithm::Ed25519).unwrap();
         private.public_key().clone()
     });
 
@@ -328,8 +326,8 @@ async fn start_ras(
                 ra_server_url: Url::parse(&format!(
                     "ssh://{}@{}:{}",
                     device_id,
-                    &ssh_host.ip(),
-                    &ssh_host.port()
+                    ssh_host.ip(),
+                    ssh_host.port()
                 ))
                 .unwrap(),
                 ra_server_ssh_pubkey: server_public_key.clone(),
@@ -351,11 +349,9 @@ async fn start_ras(
     let app = fake_ras(ras_state.clone()).merge(fake_director(director_state.clone()));
 
     tokio::spawn(async move {
-        axum::Server::from_tcp(listener)
-            .unwrap()
-            .serve(app.into_make_service())
-            .await
-            .unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+        axum::serve(listener, app).await.unwrap();
     });
 
     (addr, ras_state, director_state)
@@ -397,7 +393,7 @@ async fn setup(
         .prefix("rac-uptane")
         .tempdir()
         .unwrap()
-        .into_path();
+        .keep();
 
     rac_config.device.local_tuf_repo_path = tmp_dir;
 
@@ -433,7 +429,7 @@ async fn full_no_error() {
             .unwrap();
     });
 
-    tokio_retry::Retry::spawn(FixedInterval::from_millis(500).take(10), || {
+    tokio_retry::Retry::start(FixedInterval::from_millis(500).take(10), || {
         port_open(session_rport)
     })
     .await
@@ -520,7 +516,7 @@ async fn test_keys_changed() {
             .unwrap();
     });
 
-    tokio_retry::Retry::spawn(FixedInterval::from_millis(500).take(10), || {
+    tokio_retry::Retry::start(FixedInterval::from_millis(500).take(10), || {
         port_open(rport)
     })
     .await
@@ -565,7 +561,7 @@ async fn test_keys_changed_without_poll() {
             .unwrap();
     });
 
-    tokio_retry::Retry::spawn(FixedInterval::from_millis(500).take(10), || {
+    tokio_retry::Retry::start(FixedInterval::from_millis(500).take(10), || {
         port_open(rport)
     })
     .await
@@ -609,7 +605,7 @@ async fn test_director_changed() {
             .unwrap();
     });
 
-    tokio_retry::Retry::spawn(FixedInterval::from_millis(500).take(10), || {
+    tokio_retry::Retry::start(FixedInterval::from_millis(500).take(10), || {
         port_open(rport)
     })
     .await
@@ -624,13 +620,12 @@ async fn test_director_changed() {
 
 struct UserClient {}
 
-#[async_trait]
 impl russh::client::Handler for UserClient {
     type Error = eyre::ErrReport;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &russh_keys::key::PublicKey,
+        _server_public_key: &russh::keys::PublicKeyOrCertificate,
     ) -> Result<bool> {
         Ok(true)
     }
@@ -646,14 +641,16 @@ impl UserSession {
         addrs: A,
         key: ssh_key::PrivateKey,
     ) -> Result<Self> {
-        let keypair = russh_keys::decode_openssh(&key.to_bytes().unwrap(), None)?;
         let config = russh::client::Config::default();
         let config = Arc::new(config);
         let sh = UserClient {};
 
         let mut session = russh::client::connect(config, addrs, sh).await?;
         let _auth_res = session
-            .authenticate_publickey(user, Arc::new(keypair))
+            .authenticate_publickey(
+                user,
+                russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), None),
+            )
             .await?;
 
         Ok(Self { session })
@@ -687,7 +684,8 @@ impl UserSession {
 
 #[tokio::test]
 async fn test_embedded_server() {
-    let user_key = ssh_key::PrivateKey::random(OsRng, ssh_key::Algorithm::Ed25519).unwrap();
+    let user_key =
+        ssh_key::PrivateKey::random(&mut rand::rng(), ssh_key::Algorithm::Ed25519).unwrap();
     let (mut rac_config, _, _) = setup(Some(user_key.public_key().clone())).await;
 
     rac_config.device.session = LocalSession::Embedded(EmbeddedSession::default());
@@ -714,7 +712,7 @@ async fn test_embedded_server() {
 
     let port = ssh_session.reverse_port;
 
-    tokio_retry::Retry::spawn(FixedInterval::from_millis(500).take(10), || port_open(port))
+    tokio_retry::Retry::start(FixedInterval::from_millis(500).take(10), || port_open(port))
         .await
         .unwrap();
 
@@ -728,7 +726,8 @@ async fn test_embedded_server() {
 
 #[tokio::test]
 async fn test_spawned_sshd() {
-    let user_key = ssh_key::PrivateKey::random(OsRng, ssh_key::Algorithm::Ed25519).unwrap();
+    let user_key =
+        ssh_key::PrivateKey::random(&mut rand::rng(), ssh_key::Algorithm::Ed25519).unwrap();
     let (mut rac_config, _, _) = setup(Some(user_key.public_key().clone())).await;
 
     let mut local_session_handler = SpawnedSshdSession::default();
@@ -777,7 +776,7 @@ async fn test_spawned_sshd() {
 
     let reverse_port = ssh_session.reverse_port;
 
-    tokio_retry::Retry::spawn(FixedInterval::from_millis(500).take(10), || {
+    tokio_retry::Retry::start(FixedInterval::from_millis(500).take(10), || {
         port_open(reverse_port)
     })
     .await

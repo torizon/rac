@@ -1,29 +1,28 @@
 // Copyright 2023 Toradex A.G.
 // SPDX-License-Identifier: Apache-2.0
 
+use russh::keys::ssh_key;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use color_eyre::eyre::bail;
 use color_eyre::eyre::Context;
+use color_eyre::eyre::bail;
 use color_eyre::eyre::{self, eyre};
 use log::debug;
 use log::{info, warn};
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use russh::keys::ssh_key::HashAlg;
+use russh::keys::ssh_key::PublicKey;
 use russh::{
-    server::{Auth, Msg, Session},
     Channel, ChannelId, Pty,
+    server::{Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey},
 };
-use russh_keys::PublicKeyBase64;
-use ssh_key::HashAlg;
-use ssh_key::PublicKey;
 use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::device_keys;
 use crate::Result;
+use crate::device_keys;
 
 struct DeviceSshServer {
     allowed_public_keys: Vec<PublicKey>,
@@ -75,7 +74,7 @@ impl DeviceConnection {
         let channel_stream = channel.into_stream();
         let (client_read, client_write) = tokio::io::split(channel_stream);
 
-        debug!("{term} requested", term = &pty_request.term);
+        debug!("{term} requested", term = pty_request.term);
 
         let mut cmd = CommandBuilder::new(&pty_request.shell);
         cmd.env("TERM", pty_request.term);
@@ -156,7 +155,6 @@ impl DeviceConnection {
     }
 }
 
-#[async_trait]
 impl russh::server::Handler for DeviceConnection {
     type Error = eyre::Report;
 
@@ -164,11 +162,13 @@ impl russh::server::Handler for DeviceConnection {
     async fn channel_open_session(
         &mut self,
         channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
         session: &mut Session,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         info!("Got session request");
         self.pty_chan = Some(channel);
-        Ok(true)
+        reply.accept().await;
+        Ok(())
     }
 
     #[allow(clippy::unused_async)]
@@ -266,14 +266,10 @@ impl russh::server::Handler for DeviceConnection {
         Ok(())
     }
 
-    async fn auth_publickey(
-        &mut self,
-        user: &str,
-        public_key: &russh_keys::key::PublicKey,
-    ) -> Result<Auth> {
+    async fn auth_publickey(&mut self, user: &str, key: VerifiedPublicKey<'_>) -> Result<Auth> {
         debug!("got auth_publickey request from user: {}", user);
 
-        let given_key = ssh_key::public::PublicKey::from_bytes(&public_key.public_key_bytes())?;
+        let given_key = key.public_key;
 
         for key in &self.allowed_public_keys {
             #[allow(clippy::redundant_else)]
@@ -284,9 +280,7 @@ impl russh::server::Handler for DeviceConnection {
             }
         }
 
-        Ok(russh::server::Auth::Reject {
-            proceed_with_methods: None,
-        })
+        Ok(russh::server::Auth::reject())
     }
 }
 
@@ -303,13 +297,14 @@ where
 {
     let keypair = {
         if let Some(private_key_path) = private_key_path {
-            let keypair = device_keys::read_or_create(&private_key_path).await?;
-            russh_keys::decode_openssh(&keypair.to_bytes()?, None)?
+            device_keys::read_or_create(&private_key_path).await?
         } else {
-            #[allow(clippy::unwrap_used)]
-            let key = russh_keys::key::KeyPair::generate_ed25519();
-            let fingerprint = key.clone_public_key()?.fingerprint();
-            info!("embedded server private key path not provided, generated one for the session: fingerprint: {}", fingerprint);
+            let key = ssh_key::PrivateKey::random(&mut rand::rng(), ssh_key::Algorithm::Ed25519)?;
+            let fingerprint = key.fingerprint(HashAlg::Sha256);
+            info!(
+                "embedded server private key path not provided, generated one for the session: fingerprint: {}",
+                fingerprint
+            );
             key
         }
     };

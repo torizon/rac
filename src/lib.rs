@@ -20,20 +20,21 @@ mod embedded_server;
 mod spawned_sshd;
 mod ssh;
 
+use russh::keys::ssh_key;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use eyre::Context;
 use eyre::bail;
 use eyre::eyre;
-use eyre::Context;
 
 use futures::FutureExt;
 use russh::client::Handle;
 use serde::Serialize;
 use ssh::Client;
 use tokio::select;
-use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::broadcast::Receiver;
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::data_type::RacConfig;
 use crate::data_type::*;
@@ -108,7 +109,7 @@ pub async fn run_command(rac_cfg: &RacConfig, cmd: &Command) -> Result<CommandRe
     };
 
     if !output.status.success() {
-        debug!("output={:?}", &output);
+        debug!("output={:?}", output);
         warn!("command execute failed");
     }
 
@@ -151,11 +152,8 @@ pub async fn keep_session_loop(
 
     let session_valid = valid_session_metadata(&client, &session.ssh).await?;
     if session_valid != ValidSession::Valid {
-        debug!("session from server is invalid: {:#?}", &session.ssh);
-        error!(
-            "invalid session received from server: {:#?}",
-            &session_valid
-        );
+        debug!("session from server is invalid: {:#?}", session.ssh);
+        error!("invalid session received from server: {:#?}", session_valid);
         return Ok(());
     }
 
