@@ -1,6 +1,7 @@
 // Copyright 2023 Toradex A.G.
 // SPDX-License-Identifier: Apache-2.0
 
+use russh::keys::ssh_key;
 use std::{
     fs::Permissions,
     future::Future,
@@ -13,11 +14,11 @@ use std::{
 use std::os::unix::prelude::PermissionsExt;
 
 use color_eyre::Report;
-use eyre::{bail, Context};
+use eyre::{Context, bail};
 use futures::FutureExt;
 use log::{debug, info, warn};
-use russh::{client::Msg, Channel};
-use ssh_key::PublicKey;
+use russh::keys::ssh_key::PublicKey;
+use russh::{Channel, client::Msg};
 use tokio::{
     fs::OpenOptions,
     io::AsyncWriteExt,
@@ -27,7 +28,7 @@ use tokio::{
 
 use std::os::unix::ffi::OsStrExt;
 
-use crate::{authorized_keys, device_keys, local_session::SpawnedSshdSession, Result};
+use crate::{Result, authorized_keys, device_keys, local_session::SpawnedSshdSession};
 
 async fn write_config_file(
     port: u16,
@@ -162,7 +163,7 @@ pub(crate) async fn connect_channel(
 pub(crate) async fn spawn_sshd(
     config: &SpawnedSshdSession,
     allowed_keys: &[PublicKey],
-) -> Result<(u16, impl Future<Output = Result<ExitStatus>>)> {
+) -> Result<(u16, impl Future<Output = Result<ExitStatus>> + use<>)> {
     match tokio::fs::create_dir_all(&config.config_dir).await {
         Ok(()) => {
             debug!("Successfully created config_dir: {:?}", config.config_dir);

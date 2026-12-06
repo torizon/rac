@@ -1,6 +1,7 @@
 // Copyright 2023 Toradex A.G.
 // SPDX-License-Identifier: Apache-2.0
 
+use russh::keys::ssh_key;
 use std::{collections::HashMap, fmt::Display, path::PathBuf, time::Duration};
 
 use crate::{

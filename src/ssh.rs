@@ -5,11 +5,11 @@ use crate::data_type::RacConfig;
 use crate::data_type::*;
 use crate::local_session::{EmbeddedSession, SessionLifecycle};
 use crate::torizon::TorizonClient;
-use async_trait::async_trait;
 use color_eyre::{eyre, eyre::bail};
 use russh::client::Config;
+use russh::keys::ssh_key;
+use russh::keys::*;
 use russh::*;
-use russh_keys::*;
 use socket2::TcpKeepalive;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,8 +17,8 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use uuid::Uuid;
 
-use crate::data_type::DeviceSession;
 use crate::Event;
+use crate::data_type::DeviceSession;
 use chrono::Utc;
 use eyre::Context;
 use log::*;
@@ -35,12 +35,16 @@ pub struct Client {
     pub(crate) session_type: Arc<LocalSession>,
 }
 
-#[async_trait]
 impl client::Handler for Client {
     type Error = eyre::Error;
 
-    async fn check_server_key(&mut self, server_public_key: &key::PublicKey) -> Result<bool> {
-        let given_key = ssh_key::PublicKey::from_bytes(&server_public_key.public_key_bytes())?;
+    async fn check_server_key(
+        &mut self,
+        server_public_key: &PublicKeyOrCertificate,
+    ) -> Result<bool> {
+        let PublicKeyOrCertificate::PublicKey { key: given_key, .. } = server_public_key else {
+            return Ok(false);
+        };
 
         if given_key.key_data() == self.server_public_key.key_data() {
             log::info!("Accepting server public key: {}", given_key.to_openssh()?);
@@ -58,14 +62,17 @@ impl client::Handler for Client {
         connected_port: u32,
         originator_address: &str,
         _originator_port: u32,
+        reply: client::ChannelOpenHandle,
         _session: &mut russh::client::Session,
     ) -> Result<()> {
+        reply.accept().await;
+
         log::info!(
             "Received connection from {} on {}:{} handling with {:?}",
             originator_address,
             connected_address,
             connected_port,
-            &self.session_type,
+            self.session_type,
         );
 
         match self.session_type.as_ref() {
@@ -118,7 +125,7 @@ pub async fn start(
         shell,
     };
 
-    let seckey = russh_keys::load_secret_key(&config.device.ssh_private_key_path, None)?;
+    let seckey = russh::keys::load_secret_key(&config.device.ssh_private_key_path, None)?;
 
     log::info!("ssh to {}", ras_session.ra_server_url.as_str(),);
 
@@ -141,10 +148,16 @@ pub async fn start(
     let device_uuid = Uuid::parse_str(ras_session.ra_server_url.username())?;
 
     let auth_res = session
-        .authenticate_publickey(device_uuid.to_string(), Arc::new(seckey))
+        .authenticate_publickey(
+            device_uuid.to_string(),
+            PrivateKeyWithHashAlg::new(
+                Arc::new(seckey),
+                session.best_supported_rsa_hash().await?.flatten(),
+            ),
+        )
         .await?;
 
-    if !auth_res {
+    if !auth_res.success() {
         bail!("Could not authenticate to ssh server")
     }
 

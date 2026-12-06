@@ -30,19 +30,12 @@ pub mod server {
     }
 
     async fn dbus_start_server(ch: Sender<Event>) -> crate::Result<()> {
-        // two step dbus init required because zbus 4 has a bug: if
-        // requesting the name fails inside Builder::build() (e.g.
-        // AccessDenied by the bus policy), the connection is leaked and
-        // retrying eventually exhausts max_connections_per_user. Fixed
-        // in zbus 5, but 5 requires a rustc upgrade, which we cannot do
-        // because the yocto build pins rustc 1.75.
-        //
-        // The name is still requested only after build() returns, so the
+        // The name is requested only after build() returns, so the
         // interface is registered and the object server is listening
         // before any client can reach us through the well-known name.
 
-        let conn = Builder::system()?
-            .serve_at("/io/torizon/Rac1", TznRac { ch })?
+        let conn = Builder::system()
+            .serve_at("/io/torizon/Rac1", TznRac { ch })
             .build()
             .await?;
 

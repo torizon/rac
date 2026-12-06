@@ -12,8 +12,8 @@ use std::path::Path;
 
 use config::Config;
 use log::*;
-use rac::event_loop::*;
 use rac::Event;
+use rac::event_loop::*;
 use rac::{data_type::RacConfig, device_keys};
 use rac::{
     drop_privileges,
@@ -31,15 +31,14 @@ async fn main() {
         return;
     }
 
-    if std::env::var("RUST_LOG").is_err() {
-        std::env::set_var("RUST_LOG", "rac=info");
+    let mut logger =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("rac=info"));
+
+    if env!("RAC_CARGO_PROFILE") == "release" {
+        logger.format_target(false);
     }
 
-    if env!("VERGEN_CARGO_PROFILE") == "release" {
-        env_logger::builder().format_target(false).init();
-    } else {
-        env_logger::init();
-    }
+    logger.init();
 
     color_eyre::install().expect("could no initialize color_eyre");
 
@@ -69,10 +68,10 @@ async fn main() {
         .try_deserialize()
         .expect("could not deserialize config");
 
-    if let Ok(debug_config) = std::env::var("DEBUG_CONFIG") {
-        if debug_config == "true" {
-            debug!("Config: {:#?}", rac_cfg);
-        }
+    if let Ok(debug_config) = std::env::var("DEBUG_CONFIG")
+        && debug_config == "true"
+    {
+        debug!("Config: {:#?}", rac_cfg);
     }
 
     let http_client = torizon::tls_http_client(&rac_cfg).expect("could not start http client");
@@ -95,7 +94,7 @@ async fn main() {
     if let Err(err) = tokio::fs::create_dir_all(&rac_cfg.device.local_tuf_repo_path).await {
         warn!(
             "could not create {:?}: {:?}",
-            &rac_cfg.device.local_tuf_repo_path, err
+            rac_cfg.device.local_tuf_repo_path, err
         );
     }
 

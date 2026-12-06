@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::Result;
-use color_eyre::eyre::eyre;
 use color_eyre::eyre::Context;
+use color_eyre::eyre::eyre;
 use log::*;
-use ssh_key::PublicKey;
+use russh::keys::ssh_key::PublicKey;
 use std::path::Path;
 use tokio::io::AsyncBufReadExt;
 use tokio::io::AsyncSeekExt;
@@ -66,7 +66,7 @@ mod test {
 
     use super::*;
     use pretty_assertions::assert_eq;
-    use ssh_key::{rand_core::OsRng, PublicKey};
+    use russh::keys::ssh_key::{self, PublicKey};
     use std::fs::File;
     use std::io::BufRead;
     use std::io::Read;
@@ -75,13 +75,13 @@ mod test {
     fn read_all_keys<R: Read>(file: R) -> Vec<PublicKey> {
         std::io::BufReader::new(file)
             .lines()
-            .flatten()
+            .map_while(std::result::Result::ok)
             .flat_map(|l| l.parse())
             .collect()
     }
 
     fn new_key() -> PublicKey {
-        ssh_key::PrivateKey::random(OsRng, ssh_key::Algorithm::Ed25519)
+        ssh_key::PrivateKey::random(&mut rand::rng(), ssh_key::Algorithm::Ed25519)
             .unwrap()
             .public_key()
             .clone()
@@ -146,7 +146,7 @@ mod test {
 
         let comment = keys.first().unwrap().comment();
 
-        assert!(comment.contains("my comment added by rac"));
+        assert!(comment.to_string().contains("my comment added by rac"));
     }
 
     #[tokio::test]
@@ -158,7 +158,9 @@ mod test {
         file.close().unwrap();
 
         let new_key = new_key();
-        update_keys(&path, &[new_key.clone()]).await.unwrap();
+        update_keys(&path, std::slice::from_ref(&new_key))
+            .await
+            .unwrap();
 
         let file = File::open(&path).unwrap();
         let mut keys = read_all_keys(&file);

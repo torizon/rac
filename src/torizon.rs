@@ -1,26 +1,25 @@
 // Copyright 2023 Toradex A.G.
 // SPDX-License-Identifier: Apache-2.0
 
+use russh::keys::ssh_key;
 use std::path::Path;
 use std::path::PathBuf;
-use std::pin::Pin;
 use tokio::io::AsyncWriteExt;
 use tough::schema::RemoteSessions;
 
+use crate::Result;
 use crate::data_type::RacConfig;
 use crate::data_type::*;
-use crate::Result;
 use bytes::Bytes;
 use color_eyre::eyre::{self, Context};
 use eyre::bail;
 use eyre::eyre;
 
 use async_trait::async_trait;
-use futures::Stream;
 use futures::StreamExt;
 use log::*;
-use reqwest::header::HeaderValue;
 use reqwest::StatusCode;
+use reqwest::header::HeaderValue;
 use serde::Deserialize;
 use serde::Serialize;
 use tokio::io::AsyncReadExt;
@@ -181,26 +180,27 @@ pub fn tls_http_client(config: &RacConfig) -> Result<reqwest::Client> {
 
     let server_cert_bytes = std::fs::read(&config.torizon.server_cert_path).wrap_err(format!(
         "Could not read {:?}",
-        &config.torizon.server_cert_path
+        config.torizon.server_cert_path
     ))?;
 
     let server_cert = reqwest::Certificate::from_pem(&server_cert_bytes)?;
 
     let mut client_cert = std::fs::read(&config.torizon.client_cert_path).context(format!(
         "Could not read {:?}",
-        &config.torizon.client_cert_path
+        config.torizon.client_cert_path
     ))?;
 
     let mut client_key = std::fs::read(&config.torizon.client_key_path).context(format!(
         "Could not read {:?}",
-        &config.torizon.client_key_path
+        config.torizon.client_key_path
     ))?;
 
     client_cert.append(&mut client_key);
 
     let identity = reqwest::Identity::from_pem(&client_cert)?;
 
-    cb = cb.add_root_certificate(server_cert);
+    // Trust only the server CA, not the system roots
+    cb = cb.tls_certs_only([server_cert]);
     cb = cb.identity(identity);
     cb = cb.user_agent(user_agent());
     cb = cb.timeout(config.torizon.http_timeout);
@@ -237,8 +237,8 @@ pub fn notls_http_client(config: &RacConfig) -> Result<reqwest::Client> {
 pub fn user_agent() -> String {
     format!(
         "RAC/{} ({}; rustc-{}-{})",
-        env!("VERGEN_GIT_SEMVER"),
-        env!("VERGEN_GIT_SHA_SHORT"),
+        env!("RAC_GIT_SEMVER"),
+        env!("VERGEN_GIT_SHA"),
         env!("VERGEN_RUSTC_SEMVER"),
         env!("VERGEN_CARGO_TARGET_TRIPLE"),
     )
@@ -260,10 +260,7 @@ impl tough::Transport for TorizonToughTransport {
     async fn fetch(
         &self,
         url: url::Url,
-    ) -> std::result::Result<
-        Pin<Box<dyn Stream<Item = std::result::Result<Bytes, tough::TransportError>> + Send>>,
-        tough::TransportError,
-    > {
+    ) -> std::result::Result<tough::TransportStream, tough::TransportError> {
         let request = self
             .http
             .request(reqwest::Method::GET, url.clone())
@@ -302,7 +299,7 @@ impl tough::Transport for TorizonToughTransport {
                 })
             });
 
-            Ok(bytes_stream.boxed())
+            Ok(Box::pin(bytes_stream))
         } else {
             #[allow(clippy::unwrap_used)]
             Err(tough::TransportError::new_with_cause(
@@ -354,7 +351,7 @@ impl UptaneRepositoryLoader {
 
         let r = match tokio::fs::File::open(&local_root)
             .await
-            .context(format!("{}", &local_root.to_string_lossy()))
+            .context(format!("{}", local_root.to_string_lossy()))
         {
             Ok(mut f) => {
                 debug!("read trusted root.json from local repository");
@@ -378,7 +375,7 @@ impl UptaneRepositoryLoader {
                 if let Err(err) = res.await {
                     warn!("could not save latest root to local cache: {}", err);
                 } else {
-                    info!("saved trusted root to {}", &local_root.to_string_lossy());
+                    info!("saved trusted root to {}", local_root.to_string_lossy());
                 }
 
                 fetched_root
@@ -460,12 +457,13 @@ async fn validates_remote_sessions_rsa() {
 
     let repo = repository_loader.load_uptane().await.unwrap();
 
-    assert!(repo
-        .remote_sessions()
-        .unwrap()
-        .signed
-        .remote_sessions
-        .is_object());
+    assert!(
+        repo.remote_sessions()
+            .unwrap()
+            .signed
+            .remote_sessions
+            .is_object()
+    );
 }
 
 #[allow(clippy::unwrap_used)]
