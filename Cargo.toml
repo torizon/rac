@@ -2,6 +2,7 @@
 name = "rac"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.94"
 build = "build.rs"
 homepage = "https://github.com/toradex/torizon-rac"
 description = "Remote access client for Torizon"
@@ -38,8 +39,8 @@ tokio-stream = "0.1.15"
 rand = "0.10.4"
 
 [build-dependencies]
-vergen = { version = "10.1.0", features = ["cargo", "rustc"] }
-vergen-gitcl = "10.1.0"
+vergen = { version = "9.1.0", features = ["cargo", "rustc"] }
+vergen-gitcl = "9.1.0"
 
 [dev-dependencies]
 jiff = "0.2"
